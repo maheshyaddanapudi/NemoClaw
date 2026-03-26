@@ -21,6 +21,7 @@ import { execa } from "execa";
 import YAML from "yaml";
 
 import { validateEndpointUrl } from "./ssrf.js";
+import { tierConfigFromEnv, TierRouter } from "../tier-routing/index.js";
 
 type Action = "plan" | "apply" | "status" | "rollback";
 
@@ -300,29 +301,69 @@ export async function actionApply(
     reject: false,
   });
 
+  // ── Tier routing: register additional providers when enabled ──
+  let tierRoutingConfigured = false;
+  try {
+    const tierCfg = tierConfigFromEnv();
+    if (tierCfg.routingEnabled) {
+      progress(90, "Configuring tier routing providers");
+      const router = new TierRouter(tierCfg, {
+        info: (msg) => log(msg),
+        error: (msg) => log(msg),
+      });
+
+      for (const tier of [1, 2, 3] as const) {
+        const tierUrl = router.getTierUrl(tier);
+        const tierModel = router.getTierModelName(tier);
+        const tierProviderName = `tier${tier}`;
+        const tierProviderArgs = [
+          "openshell",
+          "provider",
+          "create",
+          "--name",
+          tierProviderName,
+          "--type",
+          providerType,
+        ];
+        if (tierCfg.apiKey) {
+          tierProviderArgs.push("--credential", "OPENAI_API_KEY");
+        }
+        tierProviderArgs.push("--config", `OPENAI_BASE_URL=${tierUrl}`);
+
+        await execa(tierProviderArgs[0], tierProviderArgs.slice(1), {
+          reject: false,
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, OPENAI_API_KEY: tierCfg.apiKey },
+        });
+
+        log(`Tier ${tier}: ${tierProviderName} -> ${tierModel} @ ${tierUrl}`);
+      }
+      tierRoutingConfigured = true;
+    }
+  } catch {
+    // Tier routing config missing or invalid — skip silently (backward compat)
+  }
+
   progress(85, "Saving run state");
   const stateDir = join(homedir(), ".nemoclaw", "state", "runs", rid);
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(
-    join(stateDir, "plan.json"),
-    JSON.stringify(
-      {
-        run_id: rid,
-        profile,
-        sandbox_name: sandboxName,
-        inference: {
-          provider_type: inferenceCfg.provider_type,
-          provider_name: inferenceCfg.provider_name,
-          endpoint: inferenceCfg.endpoint,
-          model: inferenceCfg.model,
-          // Omit credential_env and credential_default — secrets must not be persisted
-        },
-        timestamp: new Date().toISOString(),
-      },
-      null,
-      2,
-    ),
-  );
+
+  const planData: Record<string, unknown> = {
+    run_id: rid,
+    profile,
+    sandbox_name: sandboxName,
+    inference: {
+      provider_type: inferenceCfg.provider_type,
+      provider_name: inferenceCfg.provider_name,
+      endpoint: inferenceCfg.endpoint,
+      model: inferenceCfg.model,
+    },
+    tier_routing_enabled: tierRoutingConfigured,
+    timestamp: new Date().toISOString(),
+  };
+
+  writeFileSync(join(stateDir, "plan.json"), JSON.stringify(planData, null, 2));
 
   progress(100, "Apply complete");
   log(`Sandbox '${sandboxName}' is ready.`);

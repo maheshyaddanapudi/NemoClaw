@@ -17,6 +17,7 @@ import {
   describeOnboardProvider,
   loadOnboardConfig,
 } from "./onboard/config.js";
+import { tierConfigFromEnv } from "./tier-routing/index.js";
 
 // ---------------------------------------------------------------------------
 // OpenClaw Plugin SDK compatible types (mirrors openclaw/plugin-sdk)
@@ -252,6 +253,17 @@ export default function register(api: OpenClawPluginApi): void {
   const bannerProvider = onboardCfg ? describeOnboardProvider(onboardCfg) : "NVIDIA Endpoints";
   const bannerModel = onboardCfg?.model ?? "nvidia/nemotron-3-super-120b-a12b";
 
+  // ── Tier routing: detect and log configuration ──────────────
+  let tierRoutingBanner = "disabled";
+  try {
+    const tierCfg = tierConfigFromEnv();
+    if (tierCfg.routingEnabled) {
+      tierRoutingBanner = `enabled (${tierCfg.tier1Model} / ${tierCfg.tier2Model} / ${tierCfg.tier3Model})`;
+    }
+  } catch {
+    // Tier routing not configured — leave as disabled
+  }
+
   api.logger.info("");
   api.logger.info("  ┌─────────────────────────────────────────────────────┐");
   api.logger.info("  │  NemoClaw registered                                │");
@@ -259,6 +271,7 @@ export default function register(api: OpenClawPluginApi): void {
   api.logger.info(`  │  Endpoint:  ${bannerEndpoint.padEnd(40)}│`);
   api.logger.info(`  │  Provider:  ${bannerProvider.padEnd(40)}│`);
   api.logger.info(`  │  Model:     ${bannerModel.padEnd(40)}│`);
+  api.logger.info(`  │  Tiers:     ${tierRoutingBanner.padEnd(40)}│`);
   api.logger.info("  │  Slash:     /nemoclaw                               │");
   api.logger.info("  └─────────────────────────────────────────────────────┘");
   api.logger.info("");
